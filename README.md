@@ -1,4 +1,4 @@
-# llama.cpp
+# llama.cpp-for-hygon
 
 ![llama.cpp](https://raw.githubusercontent.com/ggml-org/llama-brand/refs/heads/master/logo/svg/cover/llama-cpp/cover-llama-cpp-dark.svg)
 
@@ -17,51 +17,71 @@
 
 </div>
 
-## Description
+## 海光 DCU 适配
 
-The main goal of `llama.cpp` is to enable LLM (and MLLM) inference with minimal setup and state-of-the-art performance on a wide range of hardware - locally and in the cloud.
+本 fork 为 `llama.cpp` 的 HIP 后端增加海光 DTK 兼容性。实测基于 `489b7443e`（`llama.cpp 1.1.1-dev`），使用 Ubuntu 22.04 x86_64、DTK 26.10 和海光 K500SM_AI（`gfx928`）运行 GGUF 模型。 [上游项目](https://github.com/ggml-org/llama.cpp)
 
-The `llama.cpp` project is built on top of the [ggml](https://github.com/ggml-org/ggml) library.
+### 适配内容
 
-## Quick start
+- **DTK 构建**。通过 `-DGGML_HIP_HYGON=ON` 启用兼容选项。DTK 26.10 的 CMake HIP 包报告版本 `5.2.26365`，该选项允许此工具链通过上游的 HIP 版本检查。
+- **内核选择**。海光目标沿用 CDNA2 的分块布局，并禁用 AMD MFMA 路径。代码识别 `gfx926`、`gfx928`、`gfx936` 和 `gfx938`，本节的端到端实测覆盖 `gfx928`。
+- **Softmax 编译**。包含 DTK 的 HIP cooperative groups 头文件时暂时隐藏 `__CUDA_ARCH__`，避免选中 CUDA 专用内联汇编。
+- **RMS Norm 数值修复**。对宽度至少为 1,024 的输入使用 256 线程标量路径，解决 `gfx928` 上大工作组产生的 `NaN`。
 
-A few options to get `llama.cpp` installed on your machine:
+### 构建 llama-cli
+
+在 Linux x86_64 的仓库根目录运行。示例使用已拉取的 DTK 26.10 构建镜像及宿主机的 `/opt/hyhal`，将产物写入 `build-dtk2610/`。
 
 ```bash
-# curl
-curl -LsSf https://llama.app/install.sh | sh
+image=harbor.sourcefind.cn:5443/hcu/admin/base/pytorch:2.12.0-ubuntu22.04-dtk26.10-py3.12-minimal
+mkdir -p build-dtk2610
 
-# powershell
-irm https://llama.app/install.ps1 | iex
+docker run --rm --pull=never --network=none --cpus=4 --memory=24g \
+  --mount "type=bind,source=$PWD,target=/src/llama.cpp-for-hygon,readonly" \
+  --mount "type=bind,source=$PWD/build-dtk2610,target=/lab/build-dtk2610" \
+  --mount type=bind,source=/opt/hyhal,target=/opt/hyhal,readonly \
+  --entrypoint /bin/bash "$image" -c '
+    set -e
+    export CMAKE_PREFIX_PATH="/opt/dtk/.hyhal:/opt/hyhal:/opt/dtk/hip:${CMAKE_PREFIX_PATH:-}"
+    export OMP_NUM_THREADS=1
+    cmake -G Ninja -S /src/llama.cpp-for-hygon -B /lab/build-dtk2610 \
+      -DCMAKE_BUILD_TYPE=Release -DGGML_HIP=ON -DGGML_HIP_HYGON=ON \
+      -DAMDGPU_TARGETS=gfx928 -DCMAKE_HIP_ARCHITECTURES=gfx928 \
+      -DCMAKE_HIP_COMPILER=/opt/dtk/llvm/bin/clang -DCMAKE_HIP_COMPILER_ROCM_ROOT=/opt/dtk \
+      -DGGML_HIP_GRAPHS=ON -DGGML_HIP_NO_VMM=ON -DGGML_NATIVE=OFF -DGGML_CCACHE=OFF \
+      -DLLAMA_CURL=OFF -DLLAMA_OPENSSL=OFF -DLLAMA_BUILD_UI=OFF -DLLAMA_USE_PREBUILT_UI=OFF \
+      -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_EXAMPLES=OFF
+    cmake --build /lab/build-dtk2610 --parallel 4 --target llama-cli
+  '
 ```
 
-- Visit https://llama.app and follow the instructions
-- Run with Docker - see our [Docker documentation](docs/docker.md)
-- Download pre-built binaries from the [releases page](https://github.com/ggml-org/llama.cpp/releases)
-- Build from source by cloning this repository - check out [our build guide](docs/build.md)
+### 在宿主机运行 Qwen3.8-27B
 
-Once installed:
+宿主机需安装海光驱动和 DTK 26.10。将模型路径改为本机 GGUF 文件，并按实际卡号设置 `HIP_VISIBLE_DEVICES`。实测选择空闲的物理 DCU3，在进程内显示为 `ROCm0`。
 
-```sh
-# Download and run a model directly from Hugging Face
-llama cli -hf ggml-org/Qwen3.5-0.8B-GGUF
+```bash
+(
+  set -e
+  model=/path/to/Qwen3.8-27B-Q4_K_M.gguf
+  bin="$PWD/build-dtk2610/bin"
+  source /opt/dtk-26.10/env.sh
+  export LD_LIBRARY_PATH="$bin${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+  unset CUDA_VISIBLE_DEVICES ROCR_VISIBLE_DEVICES GPU_DEVICE_ORDINAL
+  export HIP_VISIBLE_DEVICES=3 OMP_NUM_THREADS=1 LC_ALL=C.UTF-8
 
-# Launch OpenAI-compatible API server
-llama serve -hf ggml-org/Qwen3.5-0.8B-GGUF
+  "$bin/llama-cli" --list-devices
+  "$bin/llama-cli" -m "$model" --device ROCm0 -ngl all -sm none \
+    -c 4096 -b 256 -ub 256 -t 4 -n 96 --jinja \
+    --single-turn --simple-io --reasoning off --no-display-prompt \
+    --seed 7 --temp 0 --log-verbosity 4 --perf \
+    -p '请算出 37 加 58 的结果，用两句中文回答。第一句给结果，第二句说明计算过程。'
+)
 ```
 
-<table align="center">
-    <tr>
-        <td align="center" width=50%>
-            <img width="1310" height="888" alt="VLM session with `llama cli`" src="https://github.com/user-attachments/assets/88726b48-1713-48aa-a525-95a02e78afc4" />
-            <i>VLM session with <b>llama cli</b></i>
-        </td>
-        <td align="center">
-            <img width="1392" height="958" alt="Llama Chat, the built-in chat app, against `llama serve` running Qwen 3.6" src="https://github.com/user-attachments/assets/b402f972-2e32-4def-8771-8d849f08cf2e" />
-            <i>Llama Chat, the built-in chat app, against <b>llama serve</b></i>
-        </td>
-    </tr>
-<table>
+### 实测结果
+
+2026 年 12 月 6 日，RMS Norm 的 12 项后端专项测试全部通过。Qwen3.8-27B Q4_K_M 在 4,096 token 上下文配置下将 65/65 层卸载到单张 K500SM_AI，正确回答 `37 + 58 = 95`，并给出计算过程。本次输入 42 token、生成 67 token，提示处理速度为 75.55 token/s，生成速度为 25.40 token/s，显存采样峰值为 18.22 GiB。 [实测 GGUF 文件](https://huggingface.co/ggml-org/Qwen3.8-27B-GGUF/blob/main/Qwen3.8-27B-Q4_K_M.gguf)
+
 
 ## Documentation
 

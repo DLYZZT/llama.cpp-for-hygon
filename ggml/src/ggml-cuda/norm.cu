@@ -529,6 +529,14 @@ static void rms_norm_f32_dispatch(
             && ggml_cuda_is_aligned(add_t, 4*sizeof(T_add));
     }
 
+#if defined(GGML_HIP_HYGON)
+    // DTK on gfx928 returns NaNs with the larger RMS norm workgroups.
+    if (ncols >= 1024) {
+        RMS_NORM_LAUNCH(256, 1, false);
+        return;
+    }
+#endif
+
     const int n4 = ncols / 4;
     if (vec) {
         if (n4 <= 32) {

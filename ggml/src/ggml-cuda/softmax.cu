@@ -3,7 +3,15 @@
 #include "softmax.cuh"
 
 #ifdef GGML_USE_HIP
+#if defined(GGML_HIP_HYGON)
+// Hide the CUDA compatibility macro from DTK cooperative-groups headers.
+#pragma push_macro("__CUDA_ARCH__")
+#undef __CUDA_ARCH__
+#endif
 #include <hip/hip_cooperative_groups.h>
+#if defined(GGML_HIP_HYGON)
+#pragma pop_macro("__CUDA_ARCH__")
+#endif
 #else
 #include <cooperative_groups.h>
 #include <cooperative_groups/reduce.h>

@@ -51,8 +51,11 @@ if (GGML_HIP_RCCL)
     find_package(rccl REQUIRED)
 endif()
 
-if (${hip_VERSION} VERSION_LESS 6.3)
-    message(FATAL_ERROR "At least ROCM/HIP V6.3 is required")
+if (hip_VERSION VERSION_LESS 6.3)
+    if (NOT GGML_HIP_HYGON)
+        message(FATAL_ERROR "At least ROCM/HIP V6.3 is required")
+    endif()
+    message(STATUS "Using Hygon DTK compatibility with HIP package version ${hip_VERSION}")
 endif()
 
 message(STATUS "HIP and hipBLAS found")
@@ -80,6 +83,10 @@ if (NOT GGML_BACKEND_DL)
 endif()
 
 add_compile_definitions(GGML_USE_HIP)
+
+if (GGML_HIP_HYGON)
+    target_compile_definitions(ggml-hip PRIVATE GGML_HIP_HYGON)
+endif()
 
 if (GGML_CUDA_FORCE_MMQ)
     add_compile_definitions(GGML_CUDA_FORCE_MMQ)

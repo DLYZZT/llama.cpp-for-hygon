@@ -292,9 +292,9 @@ static const char * cu_get_error_str(CUresult err) {
 #define FAST_FP16_AVAILABLE
 #endif // defined(FP16_AVAILABLE) && __CUDA_ARCH__ != 610
 
-#if defined(GGML_USE_HIP) && defined(CDNA) && !defined(GGML_HIP_NO_MMQ_MFMA)
+#if defined(GGML_USE_HIP) && defined(CDNA) && !defined(GGML_HIP_NO_MMQ_MFMA) && !defined(GGML_HIP_HYGON_NO_MFMA)
 #define AMD_MFMA_AVAILABLE
-#endif // defined(GGML_USE_HIP) && defined(CDNA) && !defined(GGML_HIP_NO_MMQ_MFMA)
+#endif
 
 #if defined(GGML_USE_HIP) && (defined(RDNA4) || defined(RDNA4_M))
 #define AMD_WMMA_128B_AVAILABLE
@@ -375,6 +375,13 @@ static bool fp32_mma_hardware_available(const int cc) {
 
 static bool amd_mfma_available(const int cc) {
 #if !defined(GGML_HIP_NO_MMQ_MFMA)
+#if defined(GGML_HIP_HYGON)
+    // The DTK uses CDNA2 tile layouts on these devices without AMD MFMA.
+    const int arch = cc - GGML_CUDA_CC_OFFSET_AMD;
+    if (arch == 0x926 || arch == 0x928 || arch == 0x936 || arch == 0x938) {
+        return false;
+    }
+#endif
     return GGML_CUDA_CC_IS_CDNA(cc);
 #else
     return false;

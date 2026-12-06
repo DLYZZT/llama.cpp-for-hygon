@@ -207,6 +207,12 @@ typedef uint64_t ggml_cuda_thread_mask_t;
 #define CDNA2
 #endif // defined(__gfx90a__)
 
+// Match the host CDNA2 tile selection without emitting AMD MFMA instructions.
+#if defined(GGML_HIP_HYGON) && (defined(__gfx926__) || defined(__gfx928__) || defined(__gfx936__) || defined(__gfx938__))
+#define CDNA2
+#define GGML_HIP_HYGON_NO_MFMA
+#endif
+
 #if defined(__gfx908__)
 #define CDNA1
 #endif // defined(__gfx908__)
